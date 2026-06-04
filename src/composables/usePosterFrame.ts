@@ -61,6 +61,26 @@ export function usePosterFrame(props: PosterFrameProps) {
     window.print();
   };
 
+  let pinchStartDistance = 0;
+  let pinchStartZoomExp = 0;
+  let pinchActive = false;
+  let pinchAnchorX = 0;
+  let pinchAnchorY = 0;
+  let pinchAnchorFx = 0.5;
+  let pinchAnchorFy = 0.5;
+
+  const clamp01 = (value: number) => Math.min(Math.max(value, 0), 1);
+  const touchDistance = (a: Touch, b: Touch) =>
+    Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+  const touchCenter = (a: Touch, b: Touch) => ({
+    x: (a.clientX + b.clientX) / 2,
+    y: (a.clientY + b.clientY) / 2,
+  });
+  const contentOffsets = (stage: HTMLElement, width: number, height: number) => ({
+    left: Math.max((stage.clientWidth - width) / 2, 0),
+    top: Math.max((stage.clientHeight - height) / 2, 0),
+  });
+
   function onWheelZoom(e: WheelEvent) {
     if (!e.ctrlKey) return;
     e.preventDefault();
@@ -82,16 +102,84 @@ export function usePosterFrame(props: PosterFrameProps) {
     }
   }
 
+  function onTouchStart(e: TouchEvent) {
+    if (e.touches.length !== 2) return;
+    e.preventDefault();
+    pinchActive = true;
+    pinchStartDistance = touchDistance(e.touches[0], e.touches[1]);
+    pinchStartZoomExp = zoomExp.value;
+    stageRef.value?.style.setProperty("touch-action", "none");
+
+    const stage = stageRef.value;
+    if (!stage || pinchStartDistance <= 0) return;
+    const center = touchCenter(e.touches[0], e.touches[1]);
+    const stageRect = stage.getBoundingClientRect();
+    pinchAnchorX = center.x - stageRect.left;
+    pinchAnchorY = center.y - stageRect.top;
+
+    const currentScale = scale.value;
+    const currentWidth = pageWpx.value * currentScale;
+    const currentHeight = pageHpx.value * currentScale;
+    const currentOffsets = contentOffsets(stage, currentWidth, currentHeight);
+    pinchAnchorFx = clamp01(
+      (pinchAnchorX + stage.scrollLeft - currentOffsets.left) / currentWidth,
+    );
+    pinchAnchorFy = clamp01(
+      (pinchAnchorY + stage.scrollTop - currentOffsets.top) / currentHeight,
+    );
+  }
+
+  function onTouchMove(e: TouchEvent) {
+    if (!pinchActive || e.touches.length !== 2) return;
+    e.preventDefault();
+
+    const stage = stageRef.value;
+    if (!stage) return;
+
+    const distance = touchDistance(e.touches[0], e.touches[1]);
+    if (pinchStartDistance <= 0 || distance <= 0) return;
+    const ratio = distance / pinchStartDistance;
+    const nextZoomExp = clampZoom(pinchStartZoomExp + Math.log(ratio));
+    zoomExp.value = nextZoomExp;
+
+    const nextScale = fitScale.value * Math.exp(nextZoomExp);
+    const nextWidth = pageWpx.value * nextScale;
+    const nextHeight = pageHpx.value * nextScale;
+    const nextOffsets = contentOffsets(stage, nextWidth, nextHeight);
+
+    stage.scrollLeft = nextOffsets.left + pinchAnchorFx * nextWidth - pinchAnchorX;
+    stage.scrollTop = nextOffsets.top + pinchAnchorFy * nextHeight - pinchAnchorY;
+  }
+
+  function onTouchEnd(e: TouchEvent) {
+    if (e.touches.length < 2) {
+      pinchActive = false;
+      pinchAnchorFx = 0.5;
+      pinchAnchorFy = 0.5;
+      stageRef.value?.style.removeProperty("touch-action");
+    }
+  }
+
   onMounted(() => {
     computeFit();
     if (typeof window === "undefined") return;
+    const stage = stageRef.value;
     window.addEventListener("resize", computeFit);
     window.addEventListener("wheel", onWheelZoom, { passive: false });
+    stage?.addEventListener("touchstart", onTouchStart, { passive: false });
+    stage?.addEventListener("touchmove", onTouchMove, { passive: false });
+    stage?.addEventListener("touchend", onTouchEnd, { passive: true });
+    stage?.addEventListener("touchcancel", onTouchEnd, { passive: true });
   });
   onBeforeUnmount(() => {
     if (typeof window === "undefined") return;
+    const stage = stageRef.value;
     window.removeEventListener("resize", computeFit);
     window.removeEventListener("wheel", onWheelZoom);
+    stage?.removeEventListener("touchstart", onTouchStart);
+    stage?.removeEventListener("touchmove", onTouchMove);
+    stage?.removeEventListener("touchend", onTouchEnd);
+    stage?.removeEventListener("touchcancel", onTouchEnd);
   });
 
   watch(() => [props.pageWidthMm, props.pageHeightMm], computeFit);
